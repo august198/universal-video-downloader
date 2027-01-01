@@ -1,4 +1,4 @@
-# Universal Video Downloader v1.4.0
+# Universal Video Downloader v1.5.0
 
 Free Android Termux utility for downloading **your own or authorized** Facebook/Reels, YouTube/Shorts and TikTok media. No paid API or root. Respect platform rules, copyright and access restrictions; no login bypass.
 
@@ -83,3 +83,34 @@ if you have permission for every row, then confirm and choose quality.
 Downloads retain the per-video duplicate check across guitar categories.
 No login bypass or automatic extraction of Facebook search results is used.
 The app has not been tested against live Android/Facebook search.
+
+## Auto Guitar Lesson Finder (v1.5.0)
+
+Run `fb guitar-auto` or `fb guitar` → **7 – Auto Guitar Lesson Finder**.
+Choose both supported categories, Strumming, or Fingerstyle; enter the desired
+total (50 / 100 / custom), then confirm once. No manual links are needed.
+
+- Searches the official Wikimedia Commons MediaWiki API in Guitar lessons,
+  Guitar strumming, and Fingerstyle guitar. Free and no API key.
+- Only the matching original basic-exercise series by Elenaf with explicit
+  CC BY-SA 3.0, own-work credit, unrestricted metadata and WebM video is
+  eligible. Song covers, unknown authors and other results are excluded.
+- Original resolution and WebM format are retained; no upscaling or conversion.
+- Saved separately in `Download/Guitar_Lessons/04_Strumming/Auto_Commons/`
+  and `Download/Guitar_Lessons/05_Fingerstyle/Auto_Commons/`.
+- An attribution .txt sidecar is saved with each video; retain it when sharing.
+- Checks SHA-1 and source size before saving, skips existing identical files,
+  retries a failed transfer up to three attempts, and sends a summary notification.
+  The auto source runs sequentially to be gentle on the service and phone;
+  existing unlimited manual batch mode remains unchanged.
+- Targets are goals, not guarantees. Live metadata check at release found
+  12 eligible videos (7 strumming, 5 fingerpicking). This is not a Facebook
+  Reels scraper; no chords/scales auto-source has been validated yet.
+  Existing seven manual categories and existing downloads are unchanged.
+
+Sources: https://commons.wikimedia.org/wiki/Category:Guitar_lessons
+and https://commons.wikimedia.org/wiki/Category:Guitar_strumming ;
+https://commons.wikimedia.org/wiki/Category:Fingerstyle_guitar .
+The free license is https://creativecommons.org/licenses/by-sa/3.0/ .
+The source metadata was checked live; Android transfer/playback remains
+untested. Automated tests use mock media bytes only (13 tests).

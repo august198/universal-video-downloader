@@ -1,4 +1,10 @@
 # Changelog
+## 1.5.0 — Auto Guitar Lesson Finder
+- Official Commons API search and automatic eligible original technique exercise downloads (Strumming and Fingerstyle).
+- Separate Auto_Commons folders, attribution, verified size/hash, retry and duplicate checks.
+- Honest target/shortfall reporting; 12 eligible videos verified via live metadata at release. No Facebook search scraping.
+- Preserve v1.4.0 features and unlimited manual batch. 13 mocked tests pass; live Android downloads not tested.
+
 ## 1.4.0 — Guitar Lesson Collection
 - Separate Guitar_Lessons folders; category search shortcuts, URL catalog and selected authorized batch downloads.
 - Full Facebook search automation unavailable; browser search and manual import instead.

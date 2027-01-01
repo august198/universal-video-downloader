@@ -5,6 +5,9 @@ import datetime as dt
 import csv
 import fcntl
 import hashlib
+import html
+import json
+import time
 import os
 from pathlib import Path
 import re
@@ -12,9 +15,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlsplit, urlencode, parse_qs
+from urllib.parse import urlsplit, urlencode, parse_qs, quote
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.error import HTTPError
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 REPO = "https://raw.githubusercontent.com/august198/universal-video-downloader/main"
 HOME = Path.home()
 BASE = HOME / ".fb_downloader"
@@ -254,6 +259,192 @@ def guitar_category():
     n = input("Category (0 = back): ").strip()
     return list(GUITAR_CATEGORIES)[int(n)-1] if n in tuple(str(i) for i in range(1,8)) else None
 
+# Auto discovery is deliberately restricted to original, openly licensed
+# technique exercises. Generic song/cover search is not used.
+COMMONS_API = "https://commons.wikimedia.org/w/api.php"
+COMMONS_AGENT = "UniversalVideoDownloader/1.5.0 (https://github.com/august198/universal-video-downloader)"
+COMMONS_SOURCES = ("Guitar lessons", "Guitar strumming", "Fingerstyle guitar")
+COMMONS_STRUM = "04_Strumming"
+COMMONS_FINGER = "05_Fingerstyle"
+
+def commons_request(url, host):
+    """Do not send requests or follow redirects outside the expected host."""
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or parsed.netloc != host or parsed.username
+            or parsed.password):
+        raise ValueError("Unexpected Commons URL")
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+    return build_opener(NoRedirect()).open(
+        Request(url, headers={"User-Agent": COMMONS_AGENT}), timeout=30)
+
+def commons_query(params):
+    url = COMMONS_API + "?" + urlencode(params)
+    for attempt in range(3):
+        try:
+            with commons_request(url, "commons.wikimedia.org") as response:
+                data = json.load(response)
+            if "error" in data:
+                raise OSError(str(data["error"].get("code", "API error")))
+            return data
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, HTTPError) and exc.code not in (429, 500, 502, 503, 504):
+                raise
+            if attempt == 2:
+                raise
+            time.sleep(3 * (attempt + 1))
+
+def commons_candidate(page):
+    """Accept only known basic exercise title families by their original creator."""
+    title = page.get("title", "")
+    name = title.removeprefix("File:")
+    if title == name:
+        return None
+    if re.fullmatch(r"(?:Chitarra (?:esercizio|es) preparatorio strumming \d+|Esercizio \d+ preparatorio (?:allo )?strumming chitarra|Esercizio chitarra strum \d+)\.webm", name, re.I):
+        category = COMMONS_STRUM
+    elif re.fullmatch(r"Fingerpicking pattern \d+ [a-z -]+ chitarra\.webm", name, re.I):
+        category = COMMONS_FINGER
+    else:
+        return None
+    info = next(iter(page.get("imageinfo", [])), {})
+    meta = info.get("extmetadata", {})
+    def val(key):
+        return html.unescape(re.sub(r"<[^>]*>", "", meta.get(key, {}).get("value", ""))).strip()
+    license_url = val("LicenseUrl").rstrip("/")
+    url = info.get("url", "")
+    p = urlsplit(url)
+    sha = info.get("sha1", "")
+    size = info.get("size", 0)
+    if (val("Credit").lower() != "own work" or val("Artist") != "Elenaf"
+            or val("Restrictions") or val("LicenseShortName") != "CC BY-SA 3.0"
+            or license_url != "https://creativecommons.org/licenses/by-sa/3.0"
+            or p.scheme != "https" or p.netloc != "upload.wikimedia.org"
+            or not p.path.startswith("/wikipedia/commons/") or not p.path.lower().endswith(".webm")
+            or info.get("mime") != "video/webm"
+            or not re.fullmatch(r"[a-f0-9]{40}", sha)
+            or not isinstance(size, int) or not 0 < size <= 100_000_000):
+        return None
+    source = "https://commons.wikimedia.org/wiki/" + quote(title.replace(" ", "_"), safe=":")
+    return {"category": category, "title": title, "url": url, "source": source,
+            "sha1": sha, "size": size, "author": "Elenaf",
+            "license": val("LicenseShortName"), "license_url": license_url}
+
+def commons_find(categories, report=print):
+    found = {}
+    for group in COMMONS_SOURCES:
+        report("Searching Wikimedia Commons: " + group)
+        params = {"action": "query", "format": "json", "formatversion": 2,
+                  "generator": "categorymembers", "gcmtitle": "Category:" + group,
+                  "gcmtype": "file", "gcmlimit": 50, "prop": "imageinfo",
+                  "iiprop": "url|size|mime|sha1|extmetadata", "iiextmetadatafilter":
+                  "Artist|Credit|LicenseShortName|LicenseUrl|Restrictions", "maxlag": 5}
+        try:
+            while True:
+                data = commons_query(params)
+                for page in data.get("query", {}).get("pages", []):
+                    item = commons_candidate(page)
+                    if item and item["category"] in categories:
+                        found.setdefault(item["sha1"], item)
+                if "continue" not in data:
+                    break
+                params.update(data["continue"])
+        except (OSError, ValueError) as exc:
+            report(f"Source unavailable ({group}): {exc}")
+    return sorted(found.values(), key=lambda x: (x["category"], x["title"]))
+
+def commons_file_valid(path, item):
+    if not path.is_file() or path.stat().st_size != item["size"]:
+        return False
+    with path.open("rb") as f:
+        digest = hashlib.sha1()
+        for chunk in iter(lambda: f.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest() == item["sha1"]
+
+def commons_download(item):
+    folder = GUITAR_ROOT / item["category"] / "Auto_Commons"
+    folder.mkdir(parents=True, exist_ok=True)
+    name = re.sub(r"[^a-zA-Z0-9_-]+", "_", item["title"][5:-5]).strip("_")
+    path = folder / f"{name}_{item['sha1'][:10]}.webm"
+    with (BASE / ("commons-" + item["sha1"] + ".lock")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        credit = path.with_suffix(".txt")
+        credit.write_text(
+            f"Title: {item['title']}\nAuthor: {item['author']}\nSource: {item['source']}\n"
+            f"License: {item['license']}\n{item['license_url']}\nChanges: none (original file)\n",
+            encoding="utf-8")
+        if commons_file_valid(path, item):
+            history("SKIPPED", "commons", str(path))
+            return "SKIPPED"
+        part = path.with_suffix(".webm.part")
+        for attempt in range(3):
+            try:
+                with commons_request(item["url"], "upload.wikimedia.org") as response, part.open("wb") as f:
+                    total = 0
+                    for chunk in iter(lambda: response.read(65536), b""):
+                        total += len(chunk)
+                        if total > item["size"]:
+                            raise OSError("File exceeds verified size")
+                        f.write(chunk)
+                if not commons_file_valid(part, item):
+                    raise OSError("Source hash/size mismatch")
+                os.replace(part, path)
+                history("SUCCESS", "commons", str(path))
+                print("SUCCESS:", path.name, flush=True)
+                return "SUCCESS"
+            except (OSError, ValueError) as exc:
+                part.unlink(missing_ok=True)
+                print(f"Retry {attempt+1}/3: {exc}")
+                if isinstance(exc, HTTPError) and exc.code not in (429, 500, 502, 503, 504):
+                    break
+                if attempt < 2:
+                    time.sleep(3 * (attempt + 1))
+        history("FAILED", "commons", item["source"])
+        return "FAILED"
+
+def commons_run(categories, target, c):
+    items = commons_find(categories)
+    print(f"Found {len(items)} eligible unique lessons; target {target}.")
+    counts = dict.fromkeys(("SUCCESS", "SKIPPED", "FAILED"), 0)
+    for item in items:
+        if counts["SUCCESS"] + counts["SKIPPED"] >= target:
+            break
+        try:
+            status = commons_download(item)
+        except (OSError, ValueError) as exc:
+            print(f"FAILED: {exc}")
+            status = "FAILED"
+        counts[status] += 1
+    total = counts["SUCCESS"] + counts["SKIPPED"]
+    summary = f"Ready {total}/{target} | New {counts['SUCCESS']} | Existing {counts['SKIPPED']} | Failed {counts['FAILED']}"
+    print(summary)
+    if total < target:
+        print(f"Shortfall: {target-total}. No unverified clips added.")
+    notify(c, "Auto guitar lessons: " + summary)
+    return counts
+
+def commons_menu(c):
+    print("\nAUTO GUITAR LESSON FINDER | FREE\nSource: Wikimedia Commons; original licensed exercises only.")
+    print("1. All supported categories\n2. Strumming\n3. Fingerstyle\n0. Back")
+    choice = input("Select: ").strip()
+    categories = {"1": (COMMONS_STRUM, COMMONS_FINGER),
+                  "2": (COMMONS_STRUM,), "3": (COMMONS_FINGER,)}.get(choice)
+    if not categories:
+        return
+    try:
+        target = int(input("Target (50/100/custom, Enter = 100): ").strip() or "100")
+        if target < 1:
+            raise ValueError
+    except ValueError:
+        print("Enter a positive number.")
+        return
+    print("Auto-downloads original WebM files with attribution in separate category folders.\n"
+          "No Facebook scraping, no songs, and no guarantee of 50/100 matching videos.")
+    if input("Start auto search and download? (y/n): ").strip().lower() == "y":
+        commons_run(categories, target, c)
+
+
 def guitar_menu(c):
     guitar_setup()
     target_file = BASE / "guitar_target.txt"
@@ -265,7 +456,7 @@ def guitar_menu(c):
     while True:
         rows = guitar_catalog()
         print(f"\nGUITAR LESSON COLLECTION | {len(rows)}/{target} links\nFolder: {GUITAR_ROOT}")
-        print("[1] Open Facebook lesson search by category\n[2] Import/paste lesson links by category\n[3] View saved links and folders\n[4] Download selected authorized lessons\n[5] Set collection target (50/100/custom)\n[6] Open Guitar Lessons folder\n[0] Back")
+        print("[1] Open Facebook lesson search by category\n[2] Import/paste lesson links by category\n[3] View saved links and folders\n[4] Download selected authorized lessons\n[5] Set collection target (50/100/custom)\n[6] Open Guitar Lessons folder\n[7] Auto Guitar Lesson Finder (Commons)\n[0] Back")
         choice = input("Select: ").strip()
         if choice == "0":
             return
@@ -332,6 +523,8 @@ def guitar_menu(c):
                 target_file.write_text(str(n)+"\n")
             except ValueError:
                 print("Enter a positive number.")
+        elif choice == "7":
+            commons_menu(c)
         elif choice == "6":
             print(GUITAR_ROOT)
             optional(["termux-open", str(GUITAR_ROOT)])
@@ -389,6 +582,9 @@ def main():
     c=config()
     if sys.argv[1:] == ["update"]:
         update()
+        return
+    if sys.argv[1:] == ["guitar-auto"]:
+        commons_menu(c)
         return
     if sys.argv[1:] == ["guitar"]:
         guitar_menu(c)
