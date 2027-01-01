@@ -76,4 +76,42 @@ class TestDownloader(unittest.TestCase):
                 d.save(config)
                 self.assertEqual(d.config(),config)
 
+    def test_guitar_url_normalization(self):
+        self.assertEqual(d.guitar_url("https://m.facebook.com/reel/123?tracking=abc"), "https://www.facebook.com/reel/123/")
+        self.assertEqual(d.guitar_url("https://facebook.com/reels/123/"), "https://www.facebook.com/reel/123/")
+        self.assertIsNone(d.guitar_url("https://www.facebook.com/search/videos/?q=guitar"))
+        self.assertIsNone(d.guitar_url("https://youtu.be/abc"))
+
+    def test_guitar_folders_catalog_dedup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)/"base"; base.mkdir()
+            guitar=Path(tmp)/"Guitar_Lessons"
+            with patch.multiple(d,BASE=base,GUITAR_ROOT=guitar):
+                d.guitar_setup()
+                self.assertTrue(all((guitar/k).is_dir() for k in d.GUITAR_CATEGORIES))
+                self.assertEqual(d.guitar_import("01_Basic_Chords",["https://facebook.com/reel/123","https://m.facebook.com/reel/123?x=1","bad"]),1)
+                self.assertEqual(d.guitar_import("03_Scales",["https://facebook.com/reel/123","https://fb.watch/abc/"]),1)
+                self.assertEqual(len(d.guitar_catalog()),2)
+                self.assertTrue((guitar/"lesson_links.csv").exists())
+                self.assertIn("q=", d.guitar_search_url("03_Scales","Amit"))
+
+    def test_guitar_category_download_and_duplicate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)/"base"; base.mkdir()
+            dest=Path(tmp)/"normal"; dest.mkdir()
+            guitar=Path(tmp)/"Guitar_Lessons"
+            c={"AUTO_OPEN":"0","NOTIFY":"0","DEFAULT_MODE":"best"}
+            def fake_run(args,**kw):
+                if "--simulate" in args:
+                    return subprocess.CompletedProcess(args,0,stdout="Facebook_123\n")
+                folder=Path(args[args.index("-P")+1])
+                out=folder/"Facebook_123.mp4";out.write_bytes(b"mock")
+                Path(args[args.index("--print-to-file")+2]).write_text(str(out))
+                return subprocess.CompletedProcess(args,0)
+            with patch.multiple(d,BASE=base,DEST=dest,GUITAR_ROOT=guitar,HISTORY=base/"history.txt"), patch.object(d.subprocess,"run",side_effect=fake_run):
+                self.assertEqual(d.download("https://fb.watch/x","hd",c,True,"01_Basic_Chords"),"SUCCESS")
+                self.assertTrue((guitar/"01_Basic_Chords"/"HD"/"Facebook_123.mp4").exists())
+                self.assertEqual(d.download("https://fb.watch/x","hd",c,True,"03_Scales"),"SKIPPED")
+                self.assertFalse(list(dest.rglob("*.mp4")))
+
 if __name__=="__main__": unittest.main()
