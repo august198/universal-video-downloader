@@ -1,4 +1,4 @@
-# Universal Video Downloader v1.3.2
+# Universal Video Downloader v1.4.0
 
 Free Android Termux utility for downloading **your own or authorized** Facebook/Reels, YouTube/Shorts and TikTok media. No paid API or root. Respect platform rules, copyright and access restrictions; no login bypass.
 
@@ -50,3 +50,36 @@ For a new version, use `fb update` (or menu 11); menu 9 updates yt-dlp independe
 
 ## Distribution
 Project files are free to use and share for authorized downloading. Third-party dependencies have their own licenses; users install them separately. No paid feature or API key.
+
+## Guitar lesson collection (v1.4.0)
+
+Run `fb guitar` or choose **12 — Guitar Lessons**. The new folder is separate
+from the original Facebook_Reels folder:
+
+```
+Download/Guitar_Lessons/
+  01_Basic_Chords/
+  02_Chord_Progressions/
+  03_Scales/
+  04_Strumming/
+  05_Fingerstyle/
+  06_Finger_Exercises/
+  07_Barre_Chords/
+  lesson_links.csv
+```
+
+Each downloaded video goes in its category's BEST, HD or SD subfolder. All
+folders are created when the updated app starts. Search opens Facebook's
+own video-search page with the selected lesson topic and optional creator
+keyword. Facebook search discovery is **not automated**: public indexing
+was blocked and no free supported Facebook Reels search API was established.
+Copy the links from search results and paste them into the selected category,
+one per line; blank line saves. The catalog deduplicates canonical URLs and
+can track 50, 100 or any positive custom target (a goal, not a cap).
+View the CSV or use the menu to review saved links. Only select original
+lessons you own or have permission to download; do not download copyrighted
+song performances or protected music. Choose authorized row numbers, or ALL
+if you have permission for every row, then confirm and choose quality.
+Downloads retain the per-video duplicate check across guitar categories.
+No login bypass or automatic extraction of Facebook search results is used.
+The app has not been tested against live Android/Facebook search.

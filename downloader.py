@@ -2,6 +2,7 @@
 """Universal Video Downloader for Termux. Authorized media only."""
 import concurrent.futures as cf
 import datetime as dt
+import csv
 import fcntl
 import hashlib
 import os
@@ -11,13 +12,23 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlencode, parse_qs
 
-VERSION = "1.3.2"
+VERSION = "1.4.0"
 REPO = "https://raw.githubusercontent.com/august198/universal-video-downloader/main"
 HOME = Path.home()
 BASE = HOME / ".fb_downloader"
 DEST = HOME / "storage/downloads/Facebook_Reels"
+GUITAR_ROOT = HOME / "storage/downloads/Guitar_Lessons"
+GUITAR_CATEGORIES = {
+    "01_Basic_Chords": "beginner guitar open chords chord diagram",
+    "02_Chord_Progressions": "guitar basic chord progression practice",
+    "03_Scales": "guitar major minor pentatonic scale finger exercise",
+    "04_Strumming": "guitar beginner strumming pattern exercise",
+    "05_Fingerstyle": "guitar beginner fingerpicking exercise",
+    "06_Finger_Exercises": "guitar finger independence exercise",
+    "07_Barre_Chords": "guitar barre chord beginner lesson",
+}
 HISTORY = BASE / "history.txt"
 CONFIG = BASE / "settings.conf"
 MODES = {
@@ -56,6 +67,7 @@ def setup():
         raise RuntimeError("Run termux-setup-storage and allow storage permission.")
     DEST.mkdir(parents=True, exist_ok=True)
     HISTORY.touch(exist_ok=True)
+    guitar_setup()
 
 def config():
     c = DEFAULTS.copy()
@@ -103,7 +115,7 @@ def cmd(mode, folder, result, url, identity):
         "-o", "%(extractor_key)s_%(id)s.%(ext)s",
         "--print-to-file", "after_move:filepath", str(result), "--", url]
 
-def download(raw, mode, c, batch=False):
+def download(raw, mode, c, batch=False, category=None):
     url = url_from(raw)
     def finish(status, value):
         history(status, mode, value)
@@ -122,15 +134,20 @@ def download(raw, mode, c, batch=False):
         if probe.returncode or len(ids) != 1 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,180}", ids[0]):
             return finish("FAILED", url)
         identity = ids[0]
-        folder = DEST / MODES[mode][0]
-        folder.mkdir(exist_ok=True)
+        if category is not None and category not in GUITAR_CATEGORIES:
+            return finish("FAILED", "Invalid guitar category")
+        folder = (GUITAR_ROOT / category if category else DEST) / MODES[mode][0]
+        folder.mkdir(parents=True, exist_ok=True)
         ext = "mp3" if mode == "mp3" else "mp4"
         expected = folder / f"{identity}.{ext}"
         lock = BASE / (hashlib.sha256(f"{identity}:{mode}".encode()).hexdigest() + ".lock")
         with lock.open("a") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             candidates = [expected]
-            if mode == "best" and identity.lower().startswith("facebook_"):
+            if category:
+                candidates.extend(GUITAR_ROOT / cat / MODES[mode][0] / expected.name
+                                  for cat in GUITAR_CATEGORIES if cat != category)
+            if not category and mode == "best" and identity.lower().startswith("facebook_"):
                 candidates.append(DEST / ("FB_" + identity.split("_",1)[1] + ".mp4"))
             for path in candidates:
                 if path.is_file() and path.stat().st_size > 0:
@@ -167,6 +184,159 @@ def batch_download(lines, mode, c):
     print(summary)
     notify(c, "Batch finished: " + summary)
     return counts
+
+def guitar_url(raw):
+    """Accept Facebook video/reel URLs only; do not fetch or resolve them."""
+    url = url_from(raw)
+    if not url:
+        return None
+    p = urlsplit(url)
+    host = (p.hostname or "").lower()
+    if host == "fb.watch":
+        return "https://fb.watch" + p.path.rstrip("/") + "/"
+    if host != "facebook.com" and not host.endswith(".facebook.com"):
+        return None
+    match = re.search(r"/reels?/(\d+)(?:/|$)", p.path)
+    if match:
+        return "https://www.facebook.com/reel/" + match.group(1) + "/"
+    if p.path.rstrip("/") in ("/watch", "/video.php"):
+        v = parse_qs(p.query).get("v", [""])[0]
+        if v.isdigit():
+            return "https://www.facebook.com/watch/?v=" + v
+    if re.search(r"/videos/\d+(?:/|$)", p.path):
+        return "https://www.facebook.com" + p.path.rstrip("/")
+    if re.match(r"^/share/(r|v)/[A-Za-z0-9_-]+/?$", p.path):
+        return "https://www.facebook.com" + p.path.rstrip("/") + "/"
+    return None
+
+def guitar_setup():
+    GUITAR_ROOT.mkdir(parents=True, exist_ok=True)
+    for key in GUITAR_CATEGORIES:
+        (GUITAR_ROOT / key).mkdir(exist_ok=True)
+
+def guitar_catalog():
+    file = GUITAR_ROOT / "lesson_links.csv"
+    if not file.exists():
+        return []
+    with file.open(newline="", encoding="utf-8") as f:
+        return [(r["category"], r["url"]) for r in csv.DictReader(f)
+                if r.get("category") in GUITAR_CATEGORIES and guitar_url(r.get("url",""))]
+
+def guitar_import(category, lines):
+    if category not in GUITAR_CATEGORIES: raise ValueError("Invalid category")
+    guitar_setup()
+    with (BASE / "guitar_catalog.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = guitar_catalog()
+        seen = {guitar_url(url) for _, url in rows}
+        added = 0
+        for line in lines:
+            url = guitar_url(line)
+            if url and url not in seen:
+                rows.append((category, url))
+                seen.add(url)
+                added += 1
+        tmp = GUITAR_ROOT / ".lesson_links.tmp"
+        with tmp.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(("category", "url"))
+            writer.writerows(rows)
+        os.replace(tmp, GUITAR_ROOT / "lesson_links.csv")
+        return added
+
+def guitar_search_url(category, keyword=""):
+    query = GUITAR_CATEGORIES[category] + (" " + keyword.strip() if keyword.strip() else "")
+    return "https://www.facebook.com/search/videos/?" + urlencode({"q": query})
+
+def guitar_category():
+    for i, key in enumerate(GUITAR_CATEGORIES, 1):
+        print(f"[{i}] {key[3:].replace('_',' ')}")
+    n = input("Category (0 = back): ").strip()
+    return list(GUITAR_CATEGORIES)[int(n)-1] if n in tuple(str(i) for i in range(1,8)) else None
+
+def guitar_menu(c):
+    guitar_setup()
+    target_file = BASE / "guitar_target.txt"
+    try:
+        target = int(target_file.read_text().strip())
+        if target <= 0: raise ValueError
+    except (OSError, ValueError):
+        target = 100
+    while True:
+        rows = guitar_catalog()
+        print(f"\nGUITAR LESSON COLLECTION | {len(rows)}/{target} links\nFolder: {GUITAR_ROOT}")
+        print("[1] Open Facebook lesson search by category\n[2] Import/paste lesson links by category\n[3] View saved links and folders\n[4] Download selected authorized lessons\n[5] Set collection target (50/100/custom)\n[6] Open Guitar Lessons folder\n[0] Back")
+        choice = input("Select: ").strip()
+        if choice == "0":
+            return
+        if choice == "1":
+            cat = guitar_category()
+            if cat:
+                url = guitar_search_url(cat, input("Optional creator/keyword (Enter to skip): "))
+                print("Facebook search results open in your browser. Copy lesson links; then use option 2.")
+                print(url)
+                optional(["termux-open-url", url])
+        elif choice == "2":
+            cat = guitar_category()
+            if not cat:
+                continue
+            lines = []
+            print("Paste Facebook video/reel links, one per line. Blank line saves.")
+            while (line := input().strip()):
+                lines.append(line)
+            print(f"Added {guitar_import(cat, lines)} unique links (not downloaded).")
+        elif choice == "3":
+            for i, (cat, url) in enumerate(rows, 1):
+                print(f"{i}. [{cat}] {url}")
+            print("Saved CSV:", GUITAR_ROOT / "lesson_links.csv")
+        elif choice == "4":
+            if not rows:
+                print("No saved links. Search and import first.")
+                continue
+            for i, (cat,url) in enumerate(rows,1):
+                print(f"{i}. [{cat}] {url}")
+            print("Review the clips first; select only lessons you own or have permission to download.")
+            raw = input("Enter authorized row numbers separated by spaces, ALL if every listed lesson is authorized, or 0: ").strip()
+            if not raw or raw == "0":
+                continue
+            try:
+                ids = list(range(1,len(rows)+1)) if raw.lower()=="all" else list(dict.fromkeys(int(n) for n in raw.split()))
+                if any(i < 1 or i > len(rows) for i in ids):
+                    raise ValueError
+            except ValueError:
+                print("Invalid selection."); continue
+            selected = [rows[i-1] for i in ids]
+            if input(f"Confirm permission for all {len(selected)} selected videos? (yes/no): ").strip().lower() != "yes":
+                continue
+            mode = pick()
+            if mode == "mp3":
+                print("Guitar lesson collection saves videos only."); continue
+            if len(selected)>20 and input("Many jobs may overload the phone. Start all? (y/n): ").lower()!="y":
+                continue
+            counts = dict.fromkeys(("SUCCESS", "SKIPPED", "FAILED"), 0)
+            with cf.ThreadPoolExecutor(max_workers=len(selected)) as executor:
+                jobs = [executor.submit(download, url, mode, c, True, cat) for cat,url in selected]
+                for job in cf.as_completed(jobs):
+                    try:
+                        counts[job.result()] += 1
+                    except Exception as e:
+                        print(f"Job failed: {e}")
+                        counts["FAILED"] += 1
+            print(counts)
+            notify(c, "Guitar lessons finished: " + str(counts))
+        elif choice == "5":
+            try:
+                n = int(input("Target (e.g. 50 or 100): "))
+                if n <= 0: raise ValueError
+                target = n
+                target_file.write_text(str(n)+"\n")
+            except ValueError:
+                print("Enter a positive number.")
+        elif choice == "6":
+            print(GUITAR_ROOT)
+            optional(["termux-open", str(GUITAR_ROOT)])
+        else:
+            print("Invalid option.")
 
 def pick():
     print("1. BEST  2. HD (up to 1080p)  3. SD (up to 480p)  4. MP3")
@@ -220,12 +390,15 @@ def main():
     if sys.argv[1:] == ["update"]:
         update()
         return
+    if sys.argv[1:] == ["guitar"]:
+        guitar_menu(c)
+        return
     if len(sys.argv)>1:
         download(" ".join(sys.argv[1:]),c["DEFAULT_MODE"],c)
         return
     while True:
         print(f"\n{'='*36}\n UNIVERSAL VIDEO DOWNLOADER v{VERSION}\n Facebook | YouTube | TikTok\n Unlimited parallel | FREE\n{'='*36}\nUse only media you own or have permission to download.")
-        print("[1] BEST MP4\n[2] HD MP4\n[3] SD MP4\n[4] MP3\n[5] Unlimited Batch\n[6] History\n[7] Download Folder\n[8] Settings\n[9] Update Engine\n[10] System Check\n[11] Update App\n[0] Exit")
+        print("[1] BEST MP4\n[2] HD MP4\n[3] SD MP4\n[4] MP3\n[5] Unlimited Batch\n[6] History\n[7] Download Folder\n[8] Settings\n[9] Update Engine\n[10] System Check\n[11] Update App\n[12] Guitar Lessons\n[0] Exit")
         choice=input("Select: ").strip()
         if choice=="0": return
         if choice in ("1","2","3","4"):
@@ -249,6 +422,7 @@ def main():
             subprocess.run(ENGINE+["--version"])
             subprocess.run(["ffmpeg","-version"])
         elif choice=="11": update(); return
+        elif choice=="12": guitar_menu(c)
         else: continue
         pause()
 
