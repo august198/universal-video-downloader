@@ -114,4 +114,69 @@ class TestDownloader(unittest.TestCase):
                 self.assertEqual(d.download("https://fb.watch/x","hd",c,True,"03_Scales"),"SKIPPED")
                 self.assertFalse(list(dest.rglob("*.mp4")))
 
+
+    @staticmethod
+    def commons_page(title="File:Chitarra esercizio preparatorio strumming 1.webm", payload=b"fixture"):
+        import hashlib
+        return {"title": title, "imageinfo": [{
+            "url":"https://upload.wikimedia.org/wikipedia/commons/a/ab/fixture.webm",
+            "size":len(payload), "mime":"video/webm", "sha1":hashlib.sha1(payload).hexdigest(),
+            "extmetadata":{k:{"value":v} for k,v in {
+                "Artist":"<a>Elenaf</a>", "Credit":"Own work",
+                "LicenseShortName":"CC BY-SA 3.0",
+                "LicenseUrl":"https://creativecommons.org/licenses/by-sa/3.0",
+                "Restrictions":""}.items()}}]}
+
+    def test_commons_license_and_song_filter(self):
+        p=self.commons_page()
+        self.assertEqual(d.commons_candidate(p)["category"],d.COMMONS_STRUM)
+        self.assertEqual(d.commons_candidate(self.commons_page("File:Fingerpicking pattern 3 - pa-imi chitarra.webm"))["category"],d.COMMONS_FINGER)
+        self.assertIsNone(d.commons_candidate(self.commons_page("File:Song cover guitar.webm")))
+        for k,v in [("Artist","unknown"),("Credit","YouTube"),("LicenseUrl",""),("Restrictions","restricted")]:
+            p=self.commons_page()
+            p["imageinfo"][0]["extmetadata"][k]["value"]=v
+            self.assertIsNone(d.commons_candidate(p))
+        p=self.commons_page()
+        p["imageinfo"][0]["url"]="https://upload.wikimedia.org.evil.test/fixture.webm"
+        self.assertIsNone(d.commons_candidate(p))
+
+    def test_commons_search_unique_categories_and_pagination(self):
+        p=self.commons_page()
+        q=self.commons_page("File:Fingerpicking pattern 2 pami chitarra.webm", b"another fixture")
+        first={"query":{"pages":[p]},"continue":{"gcmcontinue":"next","continue":"gcmcontinue||"}}
+        second={"query":{"pages":[p,q]}}
+        with patch.object(d,"commons_query",side_effect=[first,second,second,second]) as call:
+            found=d.commons_find([d.COMMONS_FINGER],report=lambda _:None)
+            self.assertEqual(len(found),1)
+            self.assertEqual(found[0]["title"],q["title"])
+            self.assertEqual(call.call_count,4)
+
+    def test_commons_download_integrity_attribution_retry_and_duplicate(self):
+        import io
+        payload=b"test bytes, not media"
+        item=d.commons_candidate(self.commons_page(payload=payload))
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)/"base";base.mkdir()
+            root=Path(tmp)/"Guitar_Lessons"
+            with patch.multiple(d,BASE=base,GUITAR_ROOT=root,HISTORY=base/"history.txt"), patch.object(d,"commons_request",side_effect=[io.BytesIO(b"bad"),io.BytesIO(payload)]) as req, patch.object(d.time,"sleep"):
+                self.assertEqual(d.commons_download(item),"SUCCESS")
+                self.assertEqual(d.commons_download(item),"SKIPPED")
+                self.assertEqual(req.call_count,2)
+                paths=list(root.rglob("*.webm"))
+                self.assertEqual(len(paths),1)
+                self.assertEqual(paths[0].read_bytes(),payload)
+                self.assertIn("CC BY-SA 3.0",paths[0].with_suffix(".txt").read_text())
+                self.assertFalse(list(root.rglob("*.part")))
+
+    def test_commons_target_and_shortfall(self):
+        items=[{"title":str(i)} for i in range(3)]
+        c=d.DEFAULTS | {"NOTIFY":"0"}
+        with patch.object(d,"commons_find",return_value=items), patch.object(d,"commons_download",side_effect=["FAILED","SKIPPED","SUCCESS"]) as job:
+            counts=d.commons_run([d.COMMONS_STRUM],100,c)
+            self.assertEqual(counts,{"SUCCESS":1,"SKIPPED":1,"FAILED":1})
+            self.assertEqual(job.call_count,3)
+        with patch.object(d,"commons_find",return_value=items), patch.object(d,"commons_download",return_value="SUCCESS") as job:
+            self.assertEqual(d.commons_run([d.COMMONS_STRUM],2,c)["SUCCESS"],2)
+            self.assertEqual(job.call_count,2)
+
 if __name__=="__main__": unittest.main()
