@@ -179,4 +179,76 @@ class TestDownloader(unittest.TestCase):
             self.assertEqual(d.commons_run([d.COMMONS_STRUM],2,c)["SUCCESS"],2)
             self.assertEqual(job.call_count,2)
 
+
+    def test_visual_candidate_categories_and_license(self):
+        a=self.commons_page("File:Scala Griffbrett ani.gif")
+        i=a["imageinfo"][0]; i["mime"]="image/gif"
+        i["url"]="https://upload.wikimedia.org/wikipedia/commons/a/ab/example.gif"
+        for k,v in {"Artist":"user:Mjchael","Credit":"made by me (Inkscape)","LicenseShortName":"CC BY-SA 2.5","LicenseUrl":"https://creativecommons.org/licenses/by-sa/2.5"}.items():
+            i["extmetadata"][k]["value"]=v
+        self.assertEqual(d.visual_candidate(a,"Animated guitar chords")["category"],"03_Scales")
+        a["title"]="File:Unreviewed song.gif"
+        self.assertIsNone(d.visual_candidate(a,"Animated guitar chords"))
+        a=self.commons_page("File:Accord C photo.jpg")
+        i=a["imageinfo"][0]; i["mime"]="image/jpeg"; i["url"]="https://upload.wikimedia.org/wikipedia/commons/a/ab/example.jpg"
+        i["extmetadata"]["Artist"]["value"]="Alexander Mikhalenko"
+        self.assertEqual(d.visual_candidate(a,"Photographs of barre chords")["category"],"07_Barre_Chords")
+        self.assertEqual(d.visual_candidate(a,"Chords for guitar (Alexander Mikhalenko)")["kind"],"photo")
+        i["extmetadata"]["LicenseUrl"]["value"]=""
+        self.assertIsNone(d.visual_candidate(a,"Photographs of barre chords"))
+
+    def test_visual_dedup_prioritizes_barre_category(self):
+        a=self.commons_page("File:Accord C photo.jpg")
+        i=a["imageinfo"][0]; i["mime"]="image/jpeg"; i["url"]="https://upload.wikimedia.org/wikipedia/commons/a/ab/example.jpg"
+        i["extmetadata"]["Artist"]["value"]="Alexander Mikhalenko"
+        with patch.object(d,"commons_query",return_value={"query":{"pages":[a]}}):
+            found=d.visual_find(["01_Basic_Chords","07_Barre_Chords"],report=lambda _:None)
+        self.assertEqual(len(found),1)
+        self.assertEqual(found[0]["category"],"07_Barre_Chords")
+
+    def test_conversion_reuses_existing_source_and_checks_receipt(self):
+        import hashlib, shutil
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("FFmpeg not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)/"base"; base.mkdir()
+            root=Path(tmp)/"Guitar_Lessons"
+            fixture=Path(tmp)/"fixture.webm"
+            subprocess.run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=c=blue:s=64x48:r=12","-t","0.4","-c:v","libvpx",str(fixture)],check=True)
+            item=d.commons_candidate(self.commons_page(payload=fixture.read_bytes()))
+            with patch.multiple(d,BASE=base,GUITAR_ROOT=root,HISTORY=base/"history.txt"), patch.object(d,"commons_request",side_effect=AssertionError("network must not be called")):
+                original=d.commons_original_path(item); original.parent.mkdir(parents=True)
+                shutil.copyfile(fixture,original)
+                self.assertEqual(d.commons_convert(item),"SUCCESS")
+                out=d.commons_mp4_path(item)
+                self.assertTrue(d.mp4_valid(out,item))
+                self.assertTrue(original.exists())
+                self.assertEqual(d.commons_convert(item),"SKIPPED")
+                out.write_bytes(b"damaged")
+                self.assertFalse(d.mp4_valid(out,item))
+                self.assertEqual(d.commons_convert(item),"SUCCESS")
+
+    def test_photo_and_animation_outputs_are_silent(self):
+        import shutil, hashlib
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("FFmpeg not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)/"base";base.mkdir()
+            for kind,ext in [("photo",".jpg"),("animation",".gif")]:
+                fixture=Path(tmp)/("fixture"+ext)
+                args=["ffmpeg","-v","error","-y","-f","lavfi","-i","color=c=green:s=64x48:r=10","-threads","1"]
+                args += ["-frames:v","1"] if kind=="photo" else ["-t","0.4"]
+                subprocess.run(args+[str(fixture)],check=True)
+                raw=fixture.read_bytes()
+                item={"title":"File:fixture"+ext,"category":"03_Scales","sha1":hashlib.sha1(raw).hexdigest(),"size":len(raw),"kind":kind,"extension":ext,
+                      "author":"Fixture","license":"CC BY-SA 3.0","license_url":"https://creativecommons.org/licenses/by-sa/3.0","source":"fixture","url":"fixture"}
+                with patch.multiple(d,BASE=base,GUITAR_ROOT=Path(tmp)/"guitar",HISTORY=base/"history.txt"), patch.object(d,"commons_request",side_effect=AssertionError("no network")):
+                    original=d.commons_original_path(item);original.parent.mkdir(parents=True,exist_ok=True);original.write_bytes(raw)
+                    self.assertEqual(d.commons_convert(item),"SUCCESS")
+                    out=d.commons_mp4_path(item)
+                    self.assertTrue(d.mp4_valid(out,item))
+                    probe=subprocess.run(["ffprobe","-v","error","-select_streams","a","-show_entries","stream=codec_name","-of","csv=p=0",str(out)],capture_output=True,text=True,check=True)
+                    self.assertEqual(probe.stdout.strip(),"")
+                    self.assertIn("silent",out.with_suffix(".txt").read_text())
+
 if __name__=="__main__": unittest.main()
