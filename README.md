@@ -1,4 +1,4 @@
-# Universal Video Downloader v1.5.0
+# Universal Video Downloader v1.6.0
 
 Free Android Termux utility for downloading **your own or authorized** Facebook/Reels, YouTube/Shorts and TikTok media. No paid API or root. Respect platform rules, copyright and access restrictions; no login bypass.
 
@@ -114,3 +114,43 @@ https://commons.wikimedia.org/wiki/Category:Fingerstyle_guitar .
 The free license is https://creativecommons.org/licenses/by-sa/3.0/ .
 The source metadata was checked live; Android transfer/playback remains
 untested. Automated tests use mock media bytes only (13 tests).
+
+## Auto Guitar Lesson Finder v1.6.0
+
+Run `fb update`, then `fb guitar-auto`. Choose **1 — All lessons**, target
+50 or 100, MP4 (default), and confirm. The automatic mode now searches the
+original exercise series plus authorized silent visual lessons from:
+- [Animated guitar chords](https://commons.wikimedia.org/wiki/Category:Animated_guitar_chords)
+- [Photographs of barre chords](https://commons.wikimedia.org/wiki/Category:Photographs_of_barre_chords)
+- [Photographs of guitar chords in standard tuning](https://commons.wikimedia.org/wiki/Category:Photographs_of_guitar_chords_in_standard_tuning)
+- [Chords for guitar (Alexander Mikhalenko)](https://commons.wikimedia.org/wiki/Category:Chords_for_guitar_(Alexander_Mikhalenko))
+
+Live metadata at release identified 124 unique eligible sources: 12 original
+videos, 18 GIF animations and 94 chord-fingering photos. Photos become silent
+eight-second still MP4 practice cards, not real recorded videos; GIFs become
+silent MP4 animations (up to 20 seconds). The actual video-only mode (8)
+continues to have 12 eligible sources at release. All counts are goals and
+depend on current source availability. Select one category if preferred.
+No automated Facebook search, copyrighted songs or paid APIs.
+
+### Storage and MP4
+- Existing v1.5 WebM downloads stay in place. Verified existing originals are
+  converted locally without a new media download.
+- Original video: `Guitar_Lessons/<category>/Auto_Commons/MP4/`
+- Animation: `Guitar_Lessons/<category>/Auto_Animations/MP4/`
+- Photo practice card: `Guitar_Lessons/<category>/Auto_Photo_Cards/MP4/`
+- Visual originals are retained in the respective `Originals/` subfolders.
+  Original video files remain in their existing Auto_Commons folders.
+- MP4 uses H.264 and AAC when source video contains audio, 720x720 fit/pad,
+  preserving aspect ratio. GIF and photo derivatives are silent.
+- Keep the attribution text files with the originals and derivatives; adapted
+  files retain the source CC BY-SA license. A JSON sidecar tracks each MP4
+  source identity and content digest; it prevents repeat conversion and checks
+  integrity. A failed conversion leaves the original intact.
+- Select n at the MP4 prompt to save originals only (WebM/GIF/JPEG).
+- The automatic mode runs sequentially. Unlimited manual batch, platform
+  support, settings, history and saved videos are unchanged.
+
+Tests: 17 tests pass including synthetic WebM/GIF/JPEG conversion,
+attribution, receipt validation, category and dedup checks. Live metadata
+was checked but the new release has not been tested on the actual phone.

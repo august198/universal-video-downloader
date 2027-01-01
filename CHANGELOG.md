@@ -1,4 +1,10 @@
 # Changelog
+## 1.6.0 — Visual lessons and MP4 conversion
+- Added licensed chord/scale GIF animations and fingering-photo practice cards; separate source types and folders.
+- Live metadata: 124 eligible sources (12 videos, 18 animations, 94 photos); no claim of 100 recorded videos.
+- H.264 MP4 conversion, reuse previous original WebM downloads, preserve source originals and attribution, verify derivative hash; silent visual cards.
+- 17 tests pass including synthetic FFmpeg conversions; Android acceptance remains to be tested.
+
 ## 1.5.0 — Auto Guitar Lesson Finder
 - Official Commons API search and automatic eligible original technique exercise downloads (Strumming and Fingerstyle).
 - Separate Auto_Commons folders, attribution, verified size/hash, retry and duplicate checks.

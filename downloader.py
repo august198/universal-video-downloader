@@ -19,7 +19,7 @@ from urllib.parse import urlsplit, urlencode, parse_qs, quote
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 REPO = "https://raw.githubusercontent.com/august198/universal-video-downloader/main"
 HOME = Path.home()
 BASE = HOME / ".fb_downloader"
@@ -262,7 +262,7 @@ def guitar_category():
 # Auto discovery is deliberately restricted to original, openly licensed
 # technique exercises. Generic song/cover search is not used.
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
-COMMONS_AGENT = "UniversalVideoDownloader/1.5.0 (https://github.com/august198/universal-video-downloader)"
+COMMONS_AGENT = "UniversalVideoDownloader/1.6.0 (https://github.com/august198/universal-video-downloader)"
 COMMONS_SOURCES = ("Guitar lessons", "Guitar strumming", "Fingerstyle guitar")
 COMMONS_STRUM = "04_Strumming"
 COMMONS_FINGER = "05_Fingerstyle"
@@ -353,6 +353,203 @@ def commons_find(categories, report=print):
             report(f"Source unavailable ({group}): {exc}")
     return sorted(found.values(), key=lambda x: (x["category"], x["title"]))
 
+# The new visual sources contain silent chord/scale diagrams and fingering
+# photographs, not recordings of songs. They are explicitly counted separately.
+VISUAL_SOURCES = (
+    "Animated guitar chords",
+    "Photographs of barre chords",
+    "Photographs of guitar chords in standard tuning",
+    "Chords for guitar (Alexander Mikhalenko)",
+)
+ANIMATION_CATEGORIES = {
+    "Crd Grundtonschema ani.gif": "01_Basic_Chords",
+    "Crd Grundtonschema moll ani.gif": "01_Basic_Chords",
+    "Pentatonic Schema Animation.gif": "03_Scales",
+    "Scala Griffbrett ani.gif": "03_Scales",
+    "Scala Griffbrett moll ani.gif": "03_Scales",
+    "Scala Griffbrett moll pentatonik ani.gif": "03_Scales",
+    **{name: "02_Chord_Progressions" for name in (
+        "A F-sharp-minor.gif", "Am G F E4 E.gif", "C G D animiert.gif",
+        "Cord animiert Bm Em.gif", "Cord animiert C CH Am F G.gif",
+        "Crd-Progression CIII GIII AmV FI.gif", "D-A animiert.gif",
+        "DGA animiert.gif", "GEmCDanimiert.gif",
+        "Griffwechsel Zusammenfassung animiert.gif", "IIm7-V7-Ij7 animiert.gif",
+        "IIm7-V9-Ij7 animiert.gif",
+    )},
+}
+
+def visual_candidate(page, group):
+    title = page.get("title", "")
+    if not title.startswith("File:"):
+        return None
+    name = title[5:]
+    info = next(iter(page.get("imageinfo", [])), {})
+    meta = info.get("extmetadata", {})
+    def val(key):
+        return html.unescape(re.sub(r"<[^>]*>", "", meta.get(key, {}).get("value", ""))).strip()
+    artist = val("Artist")
+    credit = val("Credit").lower()
+    license_name = val("LicenseShortName")
+    license_url = val("LicenseUrl").rstrip("/")
+    if license_name not in ("CC BY-SA 2.5", "CC BY-SA 3.0", "CC BY-SA 4.0"):
+        return None
+    if (license_url != "https://creativecommons.org/licenses/by-sa/" + license_name.split()[-1]
+            or val("Restrictions")):
+        return None
+    author = artist.removeprefix("user:").casefold()
+    category = None
+    if group == "Animated guitar chords" and name in ANIMATION_CATEGORIES:
+        if author != "mjchael" or credit not in ("made by me (flash)", "made by me (inkscape)", "made by me (firework)", "made by me (flash, inkscape)"):
+            return None
+        category = ANIMATION_CATEGORIES[name]
+        kind, extension, mime = "animation", ".gif", "image/gif"
+    elif group in VISUAL_SOURCES[1:]:
+        if credit != "own work" or not re.search(r"\.(?:jpe?g)$", name, re.I):
+            return None
+        basic_photo = (
+            (author == "alexander mikhalenko" and re.fullmatch(r"Accord [A-Ha-h][A-Za-z0-9# -]* photo\.jpg", name, re.I))
+            or (author == "elenaf" and re.search(r"accordo|\bchord\b|barr[eèé]", name, re.I))
+            or (author == "mjchael" and re.fullmatch(r"Chord [A-G](?:m|7)?\.jpg", name, re.I))
+        )
+        if not basic_photo:
+            return None
+        category = ("07_Barre_Chords" if group == "Photographs of barre chords"
+                    or re.search(r"barr[eèé]|\bbar\b", name, re.I) else "01_Basic_Chords")
+        kind, extension, mime = "photo", Path(name).suffix.lower(), "image/jpeg"
+    else:
+        return None
+    url = info.get("url", "")
+    p = urlsplit(url)
+    sha, size = info.get("sha1", ""), info.get("size", 0)
+    if (p.scheme != "https" or p.netloc != "upload.wikimedia.org"
+            or not p.path.startswith("/wikipedia/commons/") or not p.path.lower().endswith(extension)
+            or info.get("mime") != mime or not re.fullmatch(r"[a-f0-9]{40}", sha)
+            or not isinstance(size, int) or not 0 < size <= 20_000_000):
+        return None
+    return {"category": category, "title": title, "url": url,
+            "source": "https://commons.wikimedia.org/wiki/" + quote(title.replace(" ", "_"), safe=":"),
+            "sha1": sha, "size": size, "author": artist, "license": license_name,
+            "license_url": license_url, "kind": kind, "extension": extension}
+
+def visual_find(categories, report=print):
+    found = {}
+    for group in VISUAL_SOURCES:
+        if group == "Animated guitar chords" and not set(categories) & set(ANIMATION_CATEGORIES.values()):
+            continue
+        if group != "Animated guitar chords" and not set(categories) & {"01_Basic_Chords", "07_Barre_Chords"}:
+            continue
+        report("Searching licensed visual lessons: " + group)
+        params = {"action": "query", "format": "json", "formatversion": 2,
+                  "generator": "categorymembers", "gcmtitle": "Category:" + group,
+                  "gcmtype": "file", "gcmlimit": 50, "prop": "imageinfo",
+                  "iiprop": "url|size|mime|sha1|extmetadata",
+                  "iiextmetadatafilter": "Artist|Credit|LicenseShortName|LicenseUrl|Restrictions", "maxlag": 5}
+        try:
+            while True:
+                data = commons_query(params)
+                for page in data.get("query", {}).get("pages", []):
+                    item = visual_candidate(page, group)
+                    if item:
+                        # Barre category is searched before general photo sources.
+                        found.setdefault(item["sha1"], item)
+                if "continue" not in data:
+                    break
+                params.update(data["continue"])
+        except (OSError, ValueError) as exc:
+            report(f"Source unavailable ({group}): {exc}")
+    return sorted((x for x in found.values() if x["category"] in categories),
+                  key=lambda x: (x["kind"] != "animation", x["category"], x["title"]))
+
+def commons_original_path(item):
+    kind = item.get("kind", "video")
+    folder = GUITAR_ROOT / item["category"] / {
+        "video": "Auto_Commons", "animation": "Auto_Animations", "photo": "Auto_Photo_Cards"
+    }[kind]
+    if kind != "video":
+        folder /= "Originals"
+    name = re.sub(r"[^a-zA-Z0-9_-]+", "_", Path(item["title"][5:]).stem).strip("_")[:110]
+    return folder / f"{name}_{item['sha1'][:10]}{item.get('extension', '.webm')}"
+
+def commons_mp4_path(item):
+    original = commons_original_path(item)
+    folder = original.parent if item.get("kind", "video") == "video" else original.parent.parent
+    return folder / "MP4" / (original.stem + ".mp4")
+
+def digest_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+def mp4_valid(path, item):
+    try:
+        receipt = json.loads(path.with_suffix(".json").read_text())
+        return (path.is_file() and path.stat().st_size > 0
+                and path.with_suffix(".txt").is_file()
+                and receipt["source_sha1"] == item["sha1"]
+                and receipt["mp4_sha256"] == digest_file(path))
+    except (OSError, ValueError, KeyError):
+        return False
+
+def commons_convert(item):
+    original, output = commons_original_path(item), commons_mp4_path(item)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with (BASE / ("convert-" + item["sha1"] + ".lock")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if mp4_valid(output, item):
+            return "SKIPPED"
+        if commons_download(item) == "FAILED":
+            return "FAILED"
+        kind = item.get("kind", "video")
+        # Originals are retained and visual derivatives are always silent.
+        # Photos are 8-second still practice cards; animations play for up to 20 seconds.
+        cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+        if kind == "photo":
+            cmd += ["-loop", "1", "-framerate", "12"]
+        elif kind == "animation":
+            cmd += ["-ignore_loop", "0"]
+        cmd += ["-i", str(original)]
+        if kind == "photo":
+            cmd += ["-t", "8", "-an"]
+        elif kind == "animation":
+            cmd += ["-t", "20", "-an"]
+        else:
+            cmd += ["-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-b:a", "128k"]
+        # Fit a standard 720x720 canvas without cropping or distorting aspect ratio.
+        cmd += ["-vf", "scale=720:720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=720:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24",
+                "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-crf", "23",
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+        part = output.with_suffix(".part.mp4")
+        try:
+            p = subprocess.run(cmd + [str(part)], timeout=600)
+            if p.returncode or not part.is_file() or not part.stat().st_size:
+                raise OSError("FFmpeg conversion failed")
+            probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                                    "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(part)],
+                                   capture_output=True, text=True, timeout=30)
+            if probe.returncode or probe.stdout.strip() != "h264":
+                raise OSError("MP4 validation failed")
+            changes = {"video": "WebM transcoded to MP4 (H.264/AAC, when audio exists)",
+                       "animation": "GIF converted to silent MP4 animation, up to 20 seconds",
+                       "photo": "Photo converted to silent 8-second still practice card"}[kind]
+            output.with_suffix(".txt").write_text(
+                original.with_suffix(".txt").read_text() + f"MP4 changes: {changes}; scaled/padded to 720x720.\n"
+                "Adaptation retains the original CC BY-SA license.\n", encoding="utf-8")
+            receipt = {"source_sha1": item["sha1"], "mp4_sha256": digest_file(part), "kind": kind}
+            os.replace(part, output)
+            output.with_suffix(".json").write_text(json.dumps(receipt), encoding="utf-8")
+            history("SUCCESS", "commons-mp4", str(output))
+            print(f"MP4 ready ({kind}): {output.name}", flush=True)
+            return "SUCCESS"
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            print(f"Conversion failed; original retained: {exc}")
+            history("FAILED", "commons-mp4", str(original))
+            return "FAILED"
+        finally:
+            part.unlink(missing_ok=True)
+
+
 def commons_file_valid(path, item):
     if not path.is_file() or path.stat().st_size != item["size"]:
         return False
@@ -363,10 +560,8 @@ def commons_file_valid(path, item):
     return digest.hexdigest() == item["sha1"]
 
 def commons_download(item):
-    folder = GUITAR_ROOT / item["category"] / "Auto_Commons"
-    folder.mkdir(parents=True, exist_ok=True)
-    name = re.sub(r"[^a-zA-Z0-9_-]+", "_", item["title"][5:-5]).strip("_")
-    path = folder / f"{name}_{item['sha1'][:10]}.webm"
+    path = commons_original_path(item)
+    path.parent.mkdir(parents=True, exist_ok=True)
     with (BASE / ("commons-" + item["sha1"] + ".lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         credit = path.with_suffix(".txt")
@@ -377,7 +572,7 @@ def commons_download(item):
         if commons_file_valid(path, item):
             history("SKIPPED", "commons", str(path))
             return "SKIPPED"
-        part = path.with_suffix(".webm.part")
+        part = path.with_suffix(path.suffix + ".part")
         for attempt in range(3):
             try:
                 with commons_request(item["url"], "upload.wikimedia.org") as response, part.open("wb") as f:
@@ -403,33 +598,49 @@ def commons_download(item):
         history("FAILED", "commons", item["source"])
         return "FAILED"
 
-def commons_run(categories, target, c):
-    items = commons_find(categories)
+def commons_run(categories, target, c, mp4=False, visuals=False):
+    items = commons_find(categories) if set(categories) & {COMMONS_STRUM, COMMONS_FINGER} else []
+    if visuals:
+        items += visual_find(categories)
+    unique = {}
+    for item in items:
+        unique.setdefault(item.get("sha1", item.get("title")), item)
+    items = list(unique.values())
+    kinds = ("video", "animation", "photo")
+    available = {k: sum(x.get("kind", "video") == k for x in items) for k in kinds}
     print(f"Found {len(items)} eligible unique lessons; target {target}.")
+    print(f"Available: {available['video']} original videos, {available['animation']} animations, {available['photo']} photo cards.")
     counts = dict.fromkeys(("SUCCESS", "SKIPPED", "FAILED"), 0)
+    ready = dict.fromkeys(kinds, 0)
     for item in items:
         if counts["SUCCESS"] + counts["SKIPPED"] >= target:
             break
         try:
-            status = commons_download(item)
+            status = commons_convert(item) if mp4 else commons_download(item)
         except (OSError, ValueError) as exc:
             print(f"FAILED: {exc}")
             status = "FAILED"
         counts[status] += 1
+        if status in ("SUCCESS", "SKIPPED"):
+            ready[item.get("kind", "video")] += 1
     total = counts["SUCCESS"] + counts["SKIPPED"]
     summary = f"Ready {total}/{target} | New {counts['SUCCESS']} | Existing {counts['SKIPPED']} | Failed {counts['FAILED']}"
     print(summary)
+    print(f"Ready by source: {ready['video']} original videos, {ready['animation']} animations, {ready['photo']} photo cards.")
     if total < target:
         print(f"Shortfall: {target-total}. No unverified clips added.")
     notify(c, "Auto guitar lessons: " + summary)
     return counts
 
 def commons_menu(c):
-    print("\nAUTO GUITAR LESSON FINDER | FREE\nSource: Wikimedia Commons; original licensed exercises only.")
-    print("1. All supported categories\n2. Strumming\n3. Fingerstyle\n0. Back")
+    print("\nAUTO GUITAR LESSON FINDER v1.6.0 | FREE\nSource: Wikimedia Commons; authorized original exercises and visual lessons.")
+    print("1. All lessons (videos + animations + photo practice cards)\n2. Strumming videos\n3. Fingerstyle videos\n4. Basic Chords (visual)\n5. Chord Progressions (animations)\n6. Scales (animations)\n7. Barre Chords (photo cards)\n8. Original videos only\n0. Back")
     choice = input("Select: ").strip()
-    categories = {"1": (COMMONS_STRUM, COMMONS_FINGER),
-                  "2": (COMMONS_STRUM,), "3": (COMMONS_FINGER,)}.get(choice)
+    categories = {"1": tuple(GUITAR_CATEGORIES),
+                  "2": (COMMONS_STRUM,), "3": (COMMONS_FINGER,),
+                  "4": ("01_Basic_Chords",), "5": ("02_Chord_Progressions",),
+                  "6": ("03_Scales",), "7": ("07_Barre_Chords",),
+                  "8": (COMMONS_STRUM, COMMONS_FINGER)}.get(choice)
     if not categories:
         return
     try:
@@ -439,11 +650,12 @@ def commons_menu(c):
     except ValueError:
         print("Enter a positive number.")
         return
-    print("Auto-downloads original WebM files with attribution in separate category folders.\n"
-          "No Facebook scraping, no songs, and no guarantee of 50/100 matching videos.")
+    print("MP4 output; originals retained. Existing WebM files are converted locally.\n"
+          "Animations and still photo cards are silent and counted separately, not real videos.\n"
+          "No Facebook scraping, no songs, and no guarantee of 50/100 matching sources.")
+    mp4 = input("Output MP4? (Y/n, n = source originals only): ").strip().lower() != "n"
     if input("Start auto search and download? (y/n): ").strip().lower() == "y":
-        commons_run(categories, target, c)
-
+        commons_run(categories, target, c, mp4=mp4, visuals=choice in ("1","4","5","6","7"))
 
 def guitar_menu(c):
     guitar_setup()
